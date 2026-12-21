@@ -1,0 +1,24 @@
+[package]
+name = "smartzip"
+version = "3.6.12"
+edition = "2021"
+description = "Fast SmartZip rewrite: 7-Zip orchestrator with a single-pass extract path"
+license = "MIT"
+build = "build.rs"
+
+[[bin]]
+name = "SmartZip"
+path = "src/main.rs"
+
+[[bin]]
+name = "Contextmenu"
+path = "src/bin/contextmenu.rs"
+
+[dependencies]
+regex = "1"
+
+[profile.release]
+lto = true
+codegen-units = 1
+opt-level = 3
+strip = true

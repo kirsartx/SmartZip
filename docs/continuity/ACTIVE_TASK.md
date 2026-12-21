@@ -1,5 +1,28 @@
 # Active Task
 
+## Rust rewrite 3.6 Kirs.12 — 2026-12-21
+
+- Goal: rewrite SmartZip in Rust (`rust/`), keep 7-Zip as the engine and the
+  original `SmartZip.ini`, and be at least 10x faster on everyday archives.
+- Done: smart extract (single/multi placement, passwords, nesting, photo-named
+  archives, numeric/RAR/SFXV volumes, partial-output isolation, rename/delete
+  rules, recycle source), compress, open with 7zFM, code-page extract with a
+  picker, settings window matching the original six tabs, context menu and
+  SendTo registration, multi-select batching in `Contextmenu.exe`, password
+  prompt, clipboard and lastPass candidates, usage-sorted password library,
+  Chinese failure reasons, warning handling that keeps the source, progress
+  window with cancel, auto-dismissing completion notice.
+- Measured (same machine, 3 runs each): small zip 2562 ms -> 120 ms (21x),
+  10 MB zip 2538 ms -> 104 ms (24x), 2000 empty files 3685 ms -> 1071 ms (3.4x,
+  7-Zip alone takes 1046 ms).
+- Build: GNU toolchain with MinGW; `CARGO_TARGET_DIR` must be an ASCII path.
+  `cargo +stable-x86_64-pc-windows-gnu test --manifest-path .\rust\Cargo.toml -- --test-threads=1`
+  -> 38 passed, 0 failed.
+- Not verified in a real Explorer session: multi-select batching (simulated by
+  three concurrent `Contextmenu.exe`) and `/select,` reveal (argument unit test).
+- Remaining: clippy is not installed for the GNU toolchain; the AHK test suite
+  in `tests/` was not run because no AHK file changed.
+
 ## Release 3.6 Kirs.10 packaged — 2026-11-16
 
 - Version is now `Kirs.10`, `buildVersion` 30, product version `30.0.0.0`, and

@@ -1,5 +1,21 @@
 # Cross-Model Decisions
 
+## Rust rewrite (2026-12-21)
+
+- 7-Zip stays the extraction engine; Rust only orchestrates. A single `7z x`
+  replaces probe + test + extract; its CRC checks are the integrity proof, so
+  the `test` key is kept for compatibility but does not run a second pass.
+- INI writes merge into the existing file (UTF-16 LE with BOM) and only touch
+  known keys or list sections, so original-only sections such as
+  `[unZipCheckError]` survive.
+- Batch runs never prompt for passwords; only a single top-level archive can.
+- 7-Zip warnings (exit 1 or "Archives with Warnings") publish output but keep the
+  source archive.
+- `Contextmenu.exe` collects one Explorer multi-select burst through a spool
+  directory and a named mutex instead of sending Ctrl+C.
+- UI window position and last tab live in `HKCU\Software\SmartZip\Rust`, not in
+  the INI.
+
 ## No-rule post-process enumeration (2026-11-16)
 
 - With all four rule families empty, post-processing enumerates directories only
