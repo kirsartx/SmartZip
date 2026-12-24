@@ -1,5 +1,12 @@
 # Cross-Model Decisions
 
+## Settings theme and menu checks (2026-12-24)
+
+- Do not launch `reg.exe` to read the app theme or whether a context-menu
+  key exists. Read HKCU directly and cache the theme for the process.
+- Helper processes started from the GUI (`reg`, `powershell`) use
+  `CREATE_NO_WINDOW`.
+
 ## Rust UI/UX batch (2026-12-24)
 
 - Keep the original six tabs and control wording. Improve inside that layout.

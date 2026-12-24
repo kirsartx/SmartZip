@@ -10,20 +10,93 @@ pub fn no_gui() -> bool {
 }
 
 pub fn system_uses_dark() -> bool {
-    let out = Command::new("reg")
-        .args([
-            "query",
-            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
-            "/v",
-            "AppsUseLightTheme",
-        ])
-        .output();
-    match out {
-        Ok(o) => {
-            let text = String::from_utf8_lossy(&o.stdout);
-            text.contains("0x0")
+    use std::sync::atomic::{AtomicI8, Ordering};
+    static CACHED: AtomicI8 = AtomicI8::new(-1);
+    let cached = CACHED.load(Ordering::Relaxed);
+    if cached >= 0 {
+        return cached == 1;
+    }
+    let dark = hkcu_dword(
+        r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+        "AppsUseLightTheme",
+    ) == Some(0);
+    CACHED.store(if dark { 1 } else { 0 }, Ordering::Relaxed);
+    dark
+}
+
+fn hide_console(cmd: &mut Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
+#[cfg(windows)]
+fn wide_z(text: &str) -> Vec<u16> {
+    std::ffi::OsStr::new(text)
+        .encode_wide()
+        .chain(std::iter::once(0))
+        .collect()
+}
+
+#[cfg(windows)]
+fn hkcu_dword(subkey: &str, name: &str) -> Option<u32> {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegGetValueW(
+            key: isize,
+            subkey: *const u16,
+            value: *const u16,
+            flags: u32,
+            kind: *mut u32,
+            data: *mut u8,
+            size: *mut u32,
+        ) -> i32;
+    }
+    let sub = wide_z(subkey);
+    let value = wide_z(name);
+    let mut data = 0u32;
+    let mut size = 4u32;
+    let rc = unsafe {
+        RegGetValueW(
+            0x8000_0001u32 as isize,
+            sub.as_ptr(),
+            value.as_ptr(),
+            0x0000_0010,
+            std::ptr::null_mut(),
+            &mut data as *mut u32 as *mut u8,
+            &mut size,
+        )
+    };
+    (rc == 0).then_some(data)
+}
+
+#[cfg(windows)]
+fn hkcu_key_exists(path: &str) -> bool {
+    #[link(name = "advapi32")]
+    extern "system" {
+        fn RegOpenKeyExW(key: isize, subkey: *const u16, options: u32, access: u32, out: *mut isize) -> i32;
+        fn RegCloseKey(key: isize) -> i32;
+    }
+    let sub = path
+        .strip_prefix(r"HKCU\")
+        .or_else(|| path.strip_prefix(r"hkcu\"))
+        .unwrap_or(path);
+    let sub_w = wide_z(sub);
+    let mut handle = 0isize;
+    let rc = unsafe { RegOpenKeyExW(0x8000_0001u32 as isize, sub_w.as_ptr(), 0, 0x20019, &mut handle) };
+    if rc == 0 {
+        unsafe {
+            RegCloseKey(handle);
         }
-        Err(_) => false,
+        true
+    } else {
+        false
     }
 }
 
@@ -181,18 +254,24 @@ pub fn register_context_menu_flags(
             }
             reg_add(&format!("{key}\\command"), None, &cmd)?;
         } else {
-            let _ = Command::new("reg").args(["delete", key, "/f"]).status();
+            let mut cmd = Command::new("reg");
+            hide_console(&mut cmd);
+            let _ = cmd.args(["delete", key, "/f"]).status();
         }
     }
     Ok(())
 }
 
 pub fn context_menu_registered(key: &str) -> bool {
-    Command::new("reg")
-        .args(["query", key])
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false)
+    #[cfg(windows)]
+    {
+        hkcu_key_exists(key)
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = key;
+        false
+    }
 }
 
 pub fn register_sendto(app_dir: &Path, enable: bool) -> Result<(), String> {
@@ -251,7 +330,9 @@ fn create_shortcut(lnk: &Path, target: &Path, args: &str) -> Result<(), String> 
         args,
         target.parent().unwrap_or(Path::new(".")).display()
     );
-    let status = Command::new("powershell")
+    let mut cmd = Command::new("powershell");
+    hide_console(&mut cmd);
+    let status = cmd
         .args(["-NoProfile", "-Command", &script])
         .status()
         .map_err(|e| e.to_string())?;
@@ -264,6 +345,7 @@ fn create_shortcut(lnk: &Path, target: &Path, args: &str) -> Result<(), String> 
 
 fn reg_add(key: &str, value: Option<&str>, data: &str) -> Result<(), String> {
     let mut cmd = Command::new("reg");
+    hide_console(&mut cmd);
     cmd.args(["add", key, "/f", "/t", "REG_SZ", "/d", data]);
     if let Some(v) = value {
         cmd.args(["/v", v]);
@@ -404,5 +486,19 @@ mod reveal_tests {
             Some(app.join("SmartZip.exe"))
         );
         assert_eq!(resolve_icon_path(&app, ""), None);
+    }
+
+    #[test]
+    fn theme_and_menu_checks_do_not_need_reg_exe() {
+        let start = std::time::Instant::now();
+        for _ in 0..50 {
+            let _ = system_uses_dark();
+            let _ = context_menu_registered(r"HKCU\SOFTWARE\Classes\*\shell\UnZip");
+        }
+        assert!(
+            start.elapsed().as_millis() < 100,
+            "50 theme/menu checks took {} ms",
+            start.elapsed().as_millis()
+        );
     }
 }

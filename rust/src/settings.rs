@@ -30,6 +30,7 @@ const WM_APP_DONE: u32 = 0x8002;
 const UI_KEY: &str = "Software\\SmartZip\\Rust";
 static TOOLTIP: AtomicIsize = AtomicIsize::new(0);
 static PAGE_BRUSH: AtomicIsize = AtomicIsize::new(0);
+static DARK_THEME: AtomicBool = AtomicBool::new(false);
 static PAGE_COLOR: AtomicI32 = AtomicI32::new(-1);
 static FONT: AtomicIsize = AtomicIsize::new(0);
 
@@ -267,7 +268,7 @@ fn run_window() -> i32 {
                 if id > 0 && id < 1000 {
                     let brush = PAGE_BRUSH.load(Ordering::Relaxed);
                     if brush != 0 {
-                        if crate::shell::system_uses_dark() {
+                        if DARK_THEME.load(Ordering::Relaxed) {
                             SetTextColor(w as isize, 0x00F0_F0F0);
                         }
                         SetBkColor(w as isize, PAGE_COLOR.load(Ordering::Relaxed) as u32);
@@ -360,6 +361,7 @@ fn run_window() -> i32 {
     unsafe {
         SetProcessDPIAware();
         DPI.store(GetDpiForSystem().max(96) as i32, Ordering::Relaxed);
+        DARK_THEME.store(crate::shell::system_uses_dark(), Ordering::Relaxed);
         let icc = INITCOMMONCONTROLSEX {
             dw_size: std::mem::size_of::<INITCOMMONCONTROLSEX>() as u32,
             dw_icc: 0x0000_0008 | 0x0000_0010 | 0x0000_0020 | 0x0000_0004 | 0x0000_0001,
@@ -374,7 +376,7 @@ fn run_window() -> i32 {
             h_instance: instance,
             h_icon: LoadIconW(instance, 1),
             h_cursor: LoadCursorW(0, 32512),
-            hbr_background: if crate::shell::system_uses_dark() { 1 } else { 16 },
+            hbr_background: if DARK_THEME.load(Ordering::Relaxed) { 1 } else { 16 },
             lpsz_menu_name: std::ptr::null(),
             lpsz_class_name: class_name.as_ptr(),
         };
@@ -448,7 +450,7 @@ fn run_window() -> i32 {
 
 #[cfg(windows)]
 fn apply_page_theme(hwnd: isize) {
-    if crate::shell::system_uses_dark() {
+    if DARK_THEME.load(Ordering::Relaxed) {
         #[link(name = "gdi32")]
         extern "system" {
             fn CreateSolidBrush(color: u32) -> isize;

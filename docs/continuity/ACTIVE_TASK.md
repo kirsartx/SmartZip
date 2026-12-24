@@ -1,5 +1,28 @@
 # Active Task
 
+## Settings window console flash and slow open — 2026-12-24
+
+- Goal: stop command windows from flashing when the settings UI opens or
+  switches tabs, and make those checks fast.
+- Cause: `system_uses_dark` launched `reg.exe` on every label paint, and
+  `context_menu_registered` launched `reg.exe` for each menu key. The GUI
+  binary has no console, so each launch flashed a window. 50 such checks
+  took 961 ms before the fix.
+- Done: theme and menu checks now read the registry in-process and cache the
+  theme. Remaining `reg`/`powershell` launches use `CREATE_NO_WINDOW`.
+  The speed test failed at 961 ms, then passed. Full Rust suite:
+  `cargo +stable-x86_64-pc-windows-gnu test --manifest-path .\rust\Cargo.toml --offline -- --test-threads=1`
+  -> 59 passed, 0 failed. Release build exit 0. `git diff --check` exit 0.
+- Installed: user closed the settings window. `C:\Tool\SmartZip\SmartZip.exe`
+  now hashes to `749E884E74CE7515D245E921371A9EF43594DC8C93A4786E14B740F5A019DEBB`.
+  Previous published Kirs.13 bytes are
+  `backup\SmartZip.exe.bak-kirs13-20261224-224431`. `SmartZip.ini` stayed
+  `42D7A7C36F11355C54FE419D2E0975E10CFD021F2367E73DECDC277181979C48`.
+  Installed settings window appeared in 109 ms; no `reg.exe` process was seen.
+- Remaining: replace the published Kirs.13 package with this fixed build.
+- Changed files: `rust/src/shell.rs`, `rust/src/settings.rs`, this file,
+  `DECISIONS.md`. Untracked `SmartZip-Rust/` untouched.
+
 ## Rust UI/UX batch — 2026-12-24
 
 - Goal: third optimization batch inside the original six-tab settings window:
