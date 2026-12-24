@@ -19,14 +19,23 @@
 - Not done: result/progress/settings windows were not clicked through by
   hand. Password delete is still one selected item, not multi-select.
   Restore defaults updates saved state; some on-screen checks need 重载.
-  Installed `C:\Tool\SmartZip` is still Kirs.12. No commit or release.
 - Release prep: version bumped to 3.6.13 / Kirs.13. Re-ran
   `cargo +stable-x86_64-pc-windows-gnu test --manifest-path .\rust\Cargo.toml --offline -- --test-threads=1`
   -> 58 passed, 0 failed. Release build exit 0.
   SmartZip.exe SHA-256 `1C6BEC9E5FA335BEBCC359C744C461AA3EA8DEC2CFAAB26980306B4592E550D4`.
   Contextmenu.exe SHA-256 `ACFDCDC63C1A773B9AF4B22269BA9A5C3EF9D47C6E25E66FCE5247E170F8EF62`.
-- Remaining: commit, push `main`, publish `v3.6-kirs.13-rust`, then backup
-  and replace `C:\Tool\SmartZip` binaries without touching `SmartZip.ini`.
+- Published: commit `a241b04` pushed to `origin/main` and
+  `origin/codex/photo-archive-support`. Full release
+  https://github.com/kirsartx/SmartZip/releases/tag/v3.6-kirs.13-rust
+  with `SmartZip.exe`, `Contextmenu.exe` and `SmartZip-3.6-Kirs.13-Rust.zip`.
+- Installed: `C:\Tool\SmartZip\SmartZip.exe` and `Contextmenu.exe` now match
+  those hashes, FileVersion `3.6.13.0`. Previous Kirs.12 bytes are
+  `SmartZip.exe.bak-kirs12-20261224-223409`
+  (`F0DC6C1D35F21C2BA88B23A8B5D099459DB80EB51827BDB822D00FF26E76D1E5`) and
+  `Contextmenu.exe.bak-kirs12-20261224-223409`. `SmartZip.ini` stayed
+  `42D7A7C36F11355C54FE419D2E0975E10CFD021F2367E73DECDC277181979C48`.
+  Isolated smoke of the installed exe extracted `a.zip` with exit 0.
+- Remaining: none for this publish.
 - Changed files this batch: `dialogs.rs`, `settings.rs`, `extract.rs`,
   `passwords.rs`, `ini.rs`, `shell.rs`, `main.rs`, this file, `DECISIONS.md`.
   Earlier batch files remain modified. Untracked `SmartZip-Rust/` untouched.
