@@ -19,7 +19,13 @@
   `backup\SmartZip.exe.bak-kirs13-20261224-224431`. `SmartZip.ini` stayed
   `42D7A7C36F11355C54FE419D2E0975E10CFD021F2367E73DECDC277181979C48`.
   Installed settings window appeared in 109 ms; no `reg.exe` process was seen.
-- Remaining: replace the published Kirs.13 package with this fixed build.
+- Published: commit `b0eceb6` pushed to `origin/main`. The earlier
+  `v3.6-kirs.13-rust` release was deleted, then republished from this fix:
+  https://github.com/kirsartx/SmartZip/releases/tag/v3.6-kirs.13-rust
+  SmartZip.exe SHA-256 `749E884E74CE7515D245E921371A9EF43594DC8C93A4786E14B740F5A019DEBB`.
+  Contextmenu.exe SHA-256 `1EA0D6AA9D4FDDBD59D2A27CCAFB644D16D068D0609C412F7751B2E4B000113F`.
+  Installed copies match those hashes. `SmartZip.ini` unchanged.
+- Remaining: none.
 - Changed files: `rust/src/shell.rs`, `rust/src/settings.rs`, this file,
   `DECISIONS.md`. Untracked `SmartZip-Rust/` untouched.
 
