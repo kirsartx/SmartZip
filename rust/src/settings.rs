@@ -87,7 +87,7 @@ const IDC_RELOAD: i32 = 2003;
 const IDC_APPLY: i32 = 2004;
 const IDC_OK: i32 = 2005;
 
-const CHECK_IDS: [i32; 9] = [111, 112, 113, 114, 115, 116, 117, 302, 303];
+const CHECK_IDS: [i32; 10] = [111, 112, 113, 114, 115, 116, 117, 121, 302, 303];
 const EDIT_IDS: [i32; 12] = [102, 105, 119, 305, 307, 402, 405, 407, 409, 411, 413, 415];
 const COMBO_IDS: [i32; 10] = [108, 202, 205, 208, 211, 214, 217, 502, 505, 508];
 
@@ -218,6 +218,7 @@ fn run_window() -> i32 {
     #[link(name = "gdi32")]
     extern "system" {
         fn SetBkColor(hdc: isize, color: u32) -> u32;
+        fn SetTextColor(hdc: isize, color: u32) -> u32;
     }
     #[link(name = "shell32")]
     extern "system" {
@@ -266,6 +267,9 @@ fn run_window() -> i32 {
                 if id > 0 && id < 1000 {
                     let brush = PAGE_BRUSH.load(Ordering::Relaxed);
                     if brush != 0 {
+                        if crate::shell::system_uses_dark() {
+                            SetTextColor(w as isize, 0x00F0_F0F0);
+                        }
                         SetBkColor(w as isize, PAGE_COLOR.load(Ordering::Relaxed) as u32);
                         return brush;
                     }
@@ -278,11 +282,19 @@ fn run_window() -> i32 {
                 let id = (w & 0xFFFF) as i32;
                 let code = ((w >> 16) & 0xFFFF) as u32;
                 if code == BN_CLICKED && CHECK_IDS.contains(&id) {
+                    if id == 121 {
+                        fill_passwords(hwnd);
+                        return 0;
+                    }
                     mark_dirty(hwnd);
                     update_dependents(hwnd);
                     return 0;
                 }
                 if code == EN_CHANGE {
+                    if id == 122 {
+                        fill_passwords(hwnd);
+                        return 0;
+                    }
                     if EDIT_IDS.contains(&id) {
                         mark_dirty(hwnd);
                     }
@@ -362,7 +374,7 @@ fn run_window() -> i32 {
             h_instance: instance,
             h_icon: LoadIconW(instance, 1),
             h_cursor: LoadCursorW(0, 32512),
-            hbr_background: 16,
+            hbr_background: if crate::shell::system_uses_dark() { 1 } else { 16 },
             lpsz_menu_name: std::ptr::null(),
             lpsz_class_name: class_name.as_ptr(),
         };
@@ -396,7 +408,7 @@ fn run_window() -> i32 {
         UpdateWindow(hwnd);
         let tab = reg_get(UI_KEY, "Tab").map(|v| v as i32).filter(|t| (0..6).contains(t)).unwrap_or(0);
         select_tab(hwnd, tab);
-        sample_page_color(hwnd);
+        apply_page_theme(hwnd);
         let mut msg = MSG {
             hwnd: 0,
             message: 0,
@@ -432,6 +444,20 @@ fn run_window() -> i32 {
         }
     }
     0
+}
+
+#[cfg(windows)]
+fn apply_page_theme(hwnd: isize) {
+    if crate::shell::system_uses_dark() {
+        #[link(name = "gdi32")]
+        extern "system" {
+            fn CreateSolidBrush(color: u32) -> isize;
+        }
+        PAGE_COLOR.store(0x0020_2020, Ordering::Relaxed);
+        PAGE_BRUSH.store(unsafe { CreateSolidBrush(0x0020_2020) }, Ordering::Relaxed);
+    } else {
+        sample_page_color(hwnd);
+    }
 }
 
 #[cfg(windows)]
@@ -514,17 +540,23 @@ fn build_ui(hwnd: isize) {
     combo(hwnd, 110, 108, 200, 108);
     button(hwnd, 318, 108, 50, "增加", 109);
     button(hwnd, 372, 108, 50, "删除", 110);
-    fill_combo(hwnd, 108, &state.passwords);
-    check(hwnd, 20, 148, 200, "解压嵌套压缩包", 111, cfg.nesting);
-    check(hwnd, 240, 148, 180, "解压嵌套文件夹", 112, cfg.nesting_multi);
-    check(hwnd, 20, 176, 230, "解压后将源文件移入回收站", 113, cfg.del_source);
-    check(hwnd, 250, 176, 230, "仅将含密码的源文件移入回收站", 114, cfg.del_when_has_pass);
-    check(hwnd, 20, 204, 220, "解压后打开输出目录", 115, cfg.open_output_dir);
-    check(hwnd, 20, 232, 200, "自动添加密码", 116, cfg.auto_add_pass);
-    check(hwnd, 20, 260, 200, "密码动态排序", 117, cfg.dynamic_pass_sort);
-    label(hwnd, 20, 292, "删除非常用密码", 118);
-    number(hwnd, 250, 288, 80, cfg.auto_remove_pass, 3600, 119, 151);
-    button(hwnd, 20, 324, 180, "从文本文件中导入密码", 120);
+    edit(hwnd, 110, 136, 140, "", 122);
+    check(hwnd, 256, 136, 90, "显示密码", 121, false);
+    button(hwnd, 348, 136, 50, "上移", 123);
+    button(hwnd, 402, 136, 50, "下移", 124);
+    fill_passwords(hwnd);
+    check(hwnd, 20, 176, 200, "解压嵌套压缩包", 111, cfg.nesting);
+    check(hwnd, 240, 176, 180, "解压嵌套文件夹", 112, cfg.nesting_multi);
+    label(hwnd, 20, 200, "嵌套文件夹只检查第一层，避免解开游戏或软件的资源包。", 125);
+    check(hwnd, 20, 224, 230, "解压后将源文件移入回收站", 113, cfg.del_source);
+    check(hwnd, 250, 224, 230, "仅将含密码的源文件移入回收站", 114, cfg.del_when_has_pass);
+    label(hwnd, 20, 248, "只有完全成功才会移入回收站；失败、警告和分卷都会保留。", 126);
+    check(hwnd, 20, 272, 220, "解压后打开输出目录", 115, cfg.open_output_dir);
+    check(hwnd, 20, 300, 200, "自动添加密码", 116, cfg.auto_add_pass);
+    check(hwnd, 20, 328, 200, "密码动态排序", 117, cfg.dynamic_pass_sort);
+    label(hwnd, 20, 360, "删除非常用密码", 118);
+    number(hwnd, 250, 356, 80, cfg.auto_remove_pass, 3600, 119, 151);
+    button(hwnd, 20, 392, 180, "从文本文件中导入密码", 120);
 
     combo_row(hwnd, 48, "排除后缀名", 201, 202, 203);
     combo_row(hwnd, 80, "排除文件名", 204, 205, 206);
@@ -552,6 +584,8 @@ fn build_ui(hwnd: isize) {
     button(hwnd, 130, 216, 120, "查看测试日志", 309);
     button(hwnd, 260, 216, 120, "查看诊断日志", 310);
     button(hwnd, 20, 256, 100, "更多设置", 311);
+    button(hwnd, 130, 256, 100, "恢复默认", 312);
+    button(hwnd, 240, 256, 120, "导入旧配置", 313);
 
     label(hwnd, 20, 48, "图标路径", 401);
     edit(hwnd, 110, 44, 250, &cfg.icon, 402);
@@ -582,13 +616,13 @@ fn build_ui(hwnd: isize) {
     check(hwnd, 36, 264, 160, &cfg.unzip_cp_name, 514, context_menu_registered(r"HKCU\SOFTWARE\Classes\*\shell\unZipCP"));
     button(hwnd, 36, 300, 70, "注册", 515);
     group(hwnd, 236, 156, 200, 220, "发送到菜单", 516);
-    check(hwnd, 252, 180, 160, &cfg.open_name, 517, sendto_registered("用7-Zip打开.lnk"));
-    check(hwnd, 252, 208, 160, &cfg.unzip_name, 518, sendto_registered("智能解压.lnk"));
-    check(hwnd, 252, 236, 160, &cfg.add_name, 519, sendto_registered("压缩.lnk"));
-    check(hwnd, 252, 264, 160, &cfg.unzip_cp_name, 520, sendto_registered("手动指定代码页解压.lnk"));
+    check(hwnd, 252, 180, 160, &cfg.open_name, 517, sendto_registered(&format!("{}.lnk", cfg.open_name)));
+    check(hwnd, 252, 208, 160, &cfg.unzip_name, 518, sendto_registered(&format!("{}.lnk", cfg.unzip_name)));
+    check(hwnd, 252, 236, 160, &cfg.add_name, 519, sendto_registered(&format!("{}.lnk", cfg.add_name)));
+    check(hwnd, 252, 264, 160, &cfg.unzip_cp_name, 520, sendto_registered(&format!("{}.lnk", cfg.unzip_cp_name)));
     button(hwnd, 252, 300, 70, "注册", 521);
 
-    label(hwnd, 20, 56, "SmartZip 3.6 Kirs.12 Rust", 601);
+    label(hwnd, 20, 56, "SmartZip 3.6 Kirs.13 Rust", 601);
     let zip_dir = APP_DIR
         .lock()
         .unwrap()
@@ -646,6 +680,12 @@ fn add_tips(hwnd: isize) {
         (117, "把使用次数最多的排在前面"),
         (119, "为0时禁用\n密码总数超过值的部分会被删除\n需要启用上面两项任意一项"),
         (120, "每行一个密码；也可导入旧版本ini密码"),
+        (121, "默认遮住密码，勾选后才显示原文"),
+        (122, "输入关键字筛选密码；增加时也用这里的内容"),
+        (123, "把当前密码上移"),
+        (124, "把当前密码下移"),
+        (312, "恢复默认选项，但保留 7-Zip 路径、解压路径和密码库"),
+        (313, "从旧的 SmartZip.ini 导入设置和密码，点应用后保存"),
         (202, "不解压后缀名为此的文件"),
         (205, "不解压文件名包含此的文件"),
         (208, "在解压后删除符合的文件"),
@@ -700,9 +740,15 @@ fn handle_command(hwnd: isize, id: i32) {
         103 => browse_into(hwnd, 102, true),
         106 => browse_into(hwnd, 105, true),
         403 => browse_into(hwnd, 402, false),
-        109 => combo_add(hwnd, 108, ListKind::Password),
-        110 => combo_del(hwnd, 108, ListKind::Password),
+        109 => password_add(hwnd),
+        110 => password_del(hwnd),
+        121 => fill_passwords(hwnd),
+        122 => fill_passwords(hwnd),
+        123 => password_move(hwnd, -1),
+        124 => password_move(hwnd, 1),
         120 => import_passwords(hwnd),
+        312 => restore_defaults_ui(hwnd),
+        313 => import_old_config(hwnd),
         203 => combo_add(hwnd, 202, ListKind::ExcludeExt),
         1203 => combo_del(hwnd, 202, ListKind::ExcludeExt),
         206 => combo_add(hwnd, 205, ListKind::ExcludeName),
@@ -768,6 +814,7 @@ fn handle_command(hwnd: isize, id: i32) {
 
 #[derive(Clone, Copy)]
 enum ListKind {
+    #[allow(dead_code)]
     Password,
     ExcludeExt,
     ExcludeName,
@@ -1291,7 +1338,7 @@ fn import_passwords(hwnd: isize) {
             }
         }
         total = state.passwords.len();
-        fill_combo(hwnd, 108, &state.passwords);
+        fill_passwords(hwnd);
     }
     if added > 0 {
         mark_dirty(hwnd);
@@ -1577,6 +1624,130 @@ fn get_text(hwnd: isize, id: i32) -> String {
 #[cfg(windows)]
 fn checked(hwnd: isize, id: i32) -> bool {
     unsafe { SendMessageW(GetDlgItem(hwnd, id), BM_GETCHECK, 0, 0) == 1 }
+}
+
+#[cfg(windows)]
+fn fill_passwords(hwnd: isize) {
+    let show = checked(hwnd, 121);
+    let query = get_text(hwnd, 122);
+    let items = STATE
+        .lock()
+        .unwrap()
+        .as_ref()
+        .map(|state| {
+            crate::passwords::filter_passwords(&state.passwords, &query)
+                .into_iter()
+                .map(|i| {
+                    let raw = &state.passwords[i];
+                    if show {
+                        raw.clone()
+                    } else {
+                        crate::passwords::mask_password(raw)
+                    }
+                })
+                .collect::<Vec<_>>()
+        })
+        .unwrap_or_default();
+    fill_combo(hwnd, 108, &items);
+}
+
+#[cfg(windows)]
+fn password_index(hwnd: isize) -> Option<usize> {
+    let sel = combo_sel(hwnd, 108);
+    if sel < 0 {
+        return None;
+    }
+    let query = get_text(hwnd, 122);
+    STATE.lock().unwrap().as_ref().and_then(|state| {
+        crate::passwords::filter_passwords(&state.passwords, &query)
+            .get(sel as usize)
+            .copied()
+    })
+}
+
+#[cfg(windows)]
+fn password_add(hwnd: isize) {
+    let typed = get_text(hwnd, 108).trim().to_string();
+    let typed = if typed.is_empty() || typed.chars().all(|c| c == '•') {
+        get_text(hwnd, 122).trim().to_string()
+    } else {
+        typed
+    };
+    if typed.is_empty() {
+        set_status(hwnd, "请先输入要增加的密码");
+        return;
+    }
+    if let Some(state) = STATE.lock().unwrap().as_mut() {
+        if state.passwords.iter().any(|p| p == &typed) {
+            set_status(hwnd, "已存在，未重复添加");
+            return;
+        }
+        state.passwords.push(typed);
+    }
+    fill_passwords(hwnd);
+    mark_dirty(hwnd);
+    set_status(hwnd, "已增加密码，点“应用”保存");
+}
+
+#[cfg(windows)]
+fn password_del(hwnd: isize) {
+    let Some(idx) = password_index(hwnd) else {
+        set_status(hwnd, "请先选择要删除的密码");
+        return;
+    };
+    if let Some(state) = STATE.lock().unwrap().as_mut() {
+        crate::passwords::remove_passwords(&mut state.passwords, &[idx]);
+    }
+    fill_passwords(hwnd);
+    mark_dirty(hwnd);
+    set_status(hwnd, "已删除密码，点“应用”保存");
+}
+
+#[cfg(windows)]
+fn password_move(hwnd: isize, delta: isize) {
+    let Some(idx) = password_index(hwnd) else {
+        set_status(hwnd, "请先选择要调整的密码");
+        return;
+    };
+    if let Some(state) = STATE.lock().unwrap().as_mut() {
+        crate::passwords::move_password(&mut state.passwords, idx, delta);
+    }
+    fill_passwords(hwnd);
+    mark_dirty(hwnd);
+}
+
+#[cfg(windows)]
+fn restore_defaults_ui(hwnd: isize) {
+    if let Some(state) = STATE.lock().unwrap().as_mut() {
+        state.cfg = crate::ini::restore_defaults(&state.cfg);
+        state.passwords = state.cfg.passwords.clone();
+    }
+    mark_dirty(hwnd);
+    set_status(hwnd, "已恢复默认选项，密码库和路径已保留。点“应用”保存，或重载窗口查看全部控件");
+}
+
+#[cfg(windows)]
+fn import_old_config(hwnd: isize) {
+    let Some(path) = pick_file(hwnd, "*.ini") else {
+        return;
+    };
+    let Some(dir) = path.parent() else {
+        return;
+    };
+    let imported = load_config(dir);
+    if let Some(state) = STATE.lock().unwrap().as_mut() {
+        state.cfg = imported.clone();
+        state.passwords = imported.passwords.clone();
+        state.exclude_ext = imported.exclude_ext.clone();
+        state.exclude_name = imported.exclude_name.clone();
+        state.delete_exp = imported.delete_exp.clone();
+        state.ext = imported.extensions.clone();
+        state.ext_exp = imported.extension_regex.clone();
+        state.ext_for_open = imported.ext_for_open.clone();
+    }
+    fill_passwords(hwnd);
+    mark_dirty(hwnd);
+    set_status(hwnd, "已导入旧配置，点“应用”保存");
 }
 
 #[cfg(windows)]

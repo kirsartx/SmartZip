@@ -1,5 +1,99 @@
 # Active Task
 
+## Rust UI/UX batch — 2026-12-24
+
+- Goal: third optimization batch inside the original six-tab settings window:
+  result list, richer progress, password list tools, visible danger notes,
+  restore/import, and follow-system dark mode.
+- Done: extract failures, warnings and multi-file runs open a result window
+  with open-location, retry and password buttons. Progress window shows speed,
+  remaining time, batch count and taskbar progress. Password combo can hide
+  values, filter, and move items. Main tab states nesting and recycle
+  consequences. Other tab can restore defaults (keeps paths and passwords)
+  and import an old INI. Settings and result windows follow the system
+  light/dark app theme.
+- Tests first: four helper tests failed, then passed. Full Rust suite:
+  `cargo +stable-x86_64-pc-windows-gnu test --manifest-path .\rust\Cargo.toml --offline -- --test-threads=1`
+  -> 58 passed, 0 failed (21 lib + 8 extract_cli + 29 remaining).
+  Release build exit 0. `git diff --check` exit 0 (LF/CRLF warnings only).
+- Not done: result/progress/settings windows were not clicked through by
+  hand. Password delete is still one selected item, not multi-select.
+  Restore defaults updates saved state; some on-screen checks need 重载.
+  Installed `C:\Tool\SmartZip` is still Kirs.12. No commit or release.
+- Release prep: version bumped to 3.6.13 / Kirs.13. Re-ran
+  `cargo +stable-x86_64-pc-windows-gnu test --manifest-path .\rust\Cargo.toml --offline -- --test-threads=1`
+  -> 58 passed, 0 failed. Release build exit 0.
+  SmartZip.exe SHA-256 `1C6BEC9E5FA335BEBCC359C744C461AA3EA8DEC2CFAAB26980306B4592E550D4`.
+  Contextmenu.exe SHA-256 `ACFDCDC63C1A773B9AF4B22269BA9A5C3EF9D47C6E25E66FCE5247E170F8EF62`.
+- Remaining: commit, push `main`, publish `v3.6-kirs.13-rust`, then backup
+  and replace `C:\Tool\SmartZip` binaries without touching `SmartZip.ini`.
+- Changed files this batch: `dialogs.rs`, `settings.rs`, `extract.rs`,
+  `passwords.rs`, `ini.rs`, `shell.rs`, `main.rs`, this file, `DECISIONS.md`.
+  Earlier batch files remain modified. Untracked `SmartZip-Rust/` untouched.
+
+## Rust function batch — 2026-12-24
+
+- Goal: implement the second optimization batch: working logs, custom menu
+  names and icon, faster password checks, nested photo-named 7z detection,
+  compress progress/cancel, and free-space checks before extract.
+- Done: `logLevel` writes `log.txt`; `cmdLog` writes `cmdLog.txt`; failures
+  append `SmartZip-diagnostics.log`; passwords are redacted. Context-menu
+  registration uses the INI menu names and icon path. SendTo shortcuts use
+  the same names. Nested `.jpg/.png` 7z signatures now match `27 1C` and only
+  the header is read. Password candidates first extract the smallest listed
+  file, or run `7z t` when listing has no file. Compress reports percent and
+  honours cancel. Extract and SFXV merge refuse when free space is too small.
+- Tests first: nine new cases failed on the previous code. After the change:
+  `cargo +stable-x86_64-pc-windows-gnu test --manifest-path .\rust\Cargo.toml --offline -- --test-threads=1`
+  -> 54 passed, 0 failed (17 lib + 8 extract_cli + 29 remaining).
+  Release build exit 0. `git diff --check` exit 0 (LF/CRLF warnings only).
+- Not done: live Explorer context-menu/SendTo registration was not rewritten
+  on this machine. Insufficient-disk-space was unit-tested, not forced on a
+  full disk. Password speed was not re-benchmarked. Installed
+  `C:\Tool\SmartZip` is still Kirs.12. No commit or release. AHK Pester suite
+  not run.
+- Remaining: UI/UX batch, then user confirmation to publish and replace the
+  installed copy.
+- Changed files this batch: `rust/src/log.rs` (new), `extract.rs`,
+  `sevenzip.rs`, `shell.rs`, `sfxv.rs`, `settings.rs`, `main.rs`, `lib.rs`,
+  `rust/tests/remaining.rs`, this file, `DECISIONS.md`. First-batch files
+  remain modified. Untracked `SmartZip-Rust/` was left untouched.
+
+## Rust data-safety batch — 2026-12-24
+
+- Goal: fix Kirs.12 file-loss bugs before any further feature work. Nested
+  scan must match the original first-folder-level rule; sources, nested
+  archives, volumes and delete-rule hits must go to the Recycle Bin or stay
+  put; a fake nested `.zip` must not fail the outer extract.
+- Done: `unpack_nested` no longer walks subfolders; `nesting` unpacks a
+  single output file and `nestingMuilt` scans only the first folder level;
+  nested candidates are probed and non-archives are skipped; nested failures
+  become warnings; nested sources recycle after a clean extract; volumes are
+  never recycled; recycle failure keeps the file and warns; delete rules and
+  empty folders recycle instead of permanent delete. Permanent-delete helper
+  `recycle_or_delete` was removed.
+- Tests first: six new `remaining` cases failed on the old code
+  (`nesting_multi_only_scans_the_first_folder_level`,
+  `nesting_without_multi_does_not_scan_output_folder`,
+  `first_level_nested_zip_is_extracted_and_source_is_not_kept`,
+  `broken_nested_zip_does_not_fail_the_outer_archive`,
+  `nested_split_volumes_are_kept`,
+  `delete_rule_moves_matched_file_to_recycle_bin`). After the fix:
+  `cargo +stable-x86_64-pc-windows-gnu test --manifest-path .\rust\Cargo.toml --offline -- --test-threads=1`
+  -> 45 passed, 0 failed (13 lib + 8 extract_cli + 24 remaining).
+  Release build exit 0. Release exe repro: deep `assets.zip` kept, exit 0;
+  broken nested zip exit 0 with `ok.txt` published and `broken.zip` kept.
+  `git diff --check` exit 0 (LF/CRLF warnings only).
+- Not done: recycle-failure keep was not forced at runtime because Recycle
+  Bin moves succeeded in tests. Installed `C:\Tool\SmartZip` is still Kirs.12.
+  No commit, push, or GitHub release. AHK Pester suite not run; no AHK file
+  changed. Clippy still not installed for the GNU toolchain.
+- Remaining: user confirmation to publish Kirs.13 / replace the installed
+  copy, then the later function and UI batches.
+- Changed files: `rust/src/extract.rs`, `rust/src/postprocess.rs`,
+  `rust/src/shell.rs`, `rust/tests/remaining.rs`, this file, `DECISIONS.md`.
+  Untracked `SmartZip-Rust/` was left untouched.
+
 ## Rust rewrite 3.6 Kirs.12 — 2026-12-21
 
 - Goal: rewrite SmartZip in Rust (`rust/`), keep 7-Zip as the engine and the

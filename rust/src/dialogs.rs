@@ -402,6 +402,12 @@ const ID_LABEL: i32 = 201;
 const ID_BAR: i32 = 202;
 #[cfg(windows)]
 const ID_PCT: i32 = 203;
+#[cfg(windows)]
+const ID_SPEED: i32 = 204;
+#[cfg(windows)]
+const ID_ETA: i32 = 205;
+#[cfg(windows)]
+const ID_BATCH: i32 = 206;
 
 /// Runs `work` on a worker thread while a small progress window with a cancel button is
 /// shown on the calling thread.
@@ -468,16 +474,39 @@ pub fn run_with_progress<T: Send + 'static>(
                     }
                     let pct = p.percent.load(Ordering::Relaxed);
                     let label = p.label.lock().unwrap().clone();
+                    let verb = if label.contains("压缩") { "正在压缩" } else { "正在解压" };
                     let text = if p.cancel.load(Ordering::Relaxed) {
                         "正在取消...".to_string()
                     } else {
-                        format!("正在解压 {label}")
+                        format!("{verb} {label}")
                     };
                     let t = wide(&text);
                     SetWindowTextW(GetDlgItem(hwnd, ID_LABEL), t.as_ptr());
                     SendMessageW(GetDlgItem(hwnd, ID_BAR), 0x0402, pct as usize, 0);
                     let pt = wide(&format!("{pct}%"));
                     SetWindowTextW(GetDlgItem(hwnd, ID_PCT), pt.as_ptr());
+                    let elapsed = p.started.lock().unwrap().elapsed().as_millis() as u64;
+                    let total = p.bytes_total.load(Ordering::Relaxed);
+                    let (speed, remain) = crate::extract::progress_eta(pct, elapsed, total);
+                    let speed_text = if speed == 0 {
+                        "速度：计算中".to_string()
+                    } else {
+                        format!("速度：{}/s", format_bytes(speed))
+                    };
+                    let eta_text = if remain == 0 {
+                        "剩余：计算中".to_string()
+                    } else {
+                        format!("剩余：{remain} 秒")
+                    };
+                    let batch = format!(
+                        "总进度：{}/{}",
+                        p.batch_index.load(Ordering::Relaxed).max(1),
+                        p.batch_total.load(Ordering::Relaxed).max(1)
+                    );
+                    SetWindowTextW(GetDlgItem(hwnd, ID_SPEED), wide(&speed_text).as_ptr());
+                    SetWindowTextW(GetDlgItem(hwnd, ID_ETA), wide(&eta_text).as_ptr());
+                    SetWindowTextW(GetDlgItem(hwnd, ID_BATCH), wide(&batch).as_ptr());
+                    set_taskbar_progress(hwnd, pct);
                 }
                 0
             }
@@ -528,7 +557,7 @@ pub fn run_with_progress<T: Send + 'static>(
         };
         RegisterClassW(&class);
         let w = sc(420);
-        let h = sc(168);
+        let h = sc(220);
         let x = (GetSystemMetrics(0) - w) / 2;
         let y = (GetSystemMetrics(1) - h) / 2;
         let hwnd = CreateWindowExW(
@@ -549,7 +578,11 @@ pub fn run_with_progress<T: Send + 'static>(
             child(hwnd, "STATIC", "正在准备...", 16, 14, 380, 20, ID_LABEL, 0x5000_0000 | 0x4000);
             child(hwnd, "msctls_progress32", "", 16, 44, 330, 20, ID_BAR, 0x5000_0001);
             child(hwnd, "STATIC", "0%", 352, 44, 44, 20, ID_PCT, 0x5000_0002);
-            child(hwnd, "BUTTON", "取消", 302, 84, 94, 30, 2, 0x5001_0000);
+            child(hwnd, "STATIC", "速度：计算中", 16, 74, 180, 20, ID_SPEED, 0x5000_0000);
+            child(hwnd, "STATIC", "剩余：计算中", 210, 74, 180, 20, ID_ETA, 0x5000_0000);
+            child(hwnd, "STATIC", "总进度：1/1", 16, 98, 180, 20, ID_BATCH, 0x5000_0000);
+            child(hwnd, "BUTTON", "取消", 302, 136, 94, 30, 2, 0x5001_0000);
+            set_taskbar_progress(hwnd, 0);
             SetTimer(hwnd, 1, 150, 0);
             ShowWindow(hwnd, 5);
             let mut msg = MSG {
@@ -572,6 +605,220 @@ pub fn run_with_progress<T: Send + 'static>(
     }
     WATCH.with(|s| *s.borrow_mut() = None);
     handle.join().expect("extraction thread panicked")
+}
+
+#[cfg(windows)]
+fn format_bytes(n: u64) -> String {
+    if n >= 1024 * 1024 {
+        format!("{:.1} MB", n as f64 / 1024.0 / 1024.0)
+    } else if n >= 1024 {
+        format!("{:.1} KB", n as f64 / 1024.0)
+    } else {
+        format!("{n} B")
+    }
+}
+
+#[cfg(windows)]
+fn set_taskbar_progress(hwnd: isize, percent: u32) {
+    #[repr(C)]
+    struct Guid {
+        data1: u32,
+        data2: u16,
+        data3: u16,
+        data4: [u8; 8],
+    }
+    #[link(name = "ole32")]
+    extern "system" {
+        fn CoInitializeEx(reserved: isize, flags: u32) -> i32;
+        fn CoCreateInstance(
+            clsid: *const Guid,
+            outer: isize,
+            ctx: u32,
+            iid: *const Guid,
+            out: *mut isize,
+        ) -> i32;
+    }
+    const CLSID: Guid = Guid {
+        data1: 0x56FD_F344,
+        data2: 0xFD6D,
+        data3: 0x11D0,
+        data4: [0x95, 0x8A, 0x00, 0x60, 0x97, 0xC9, 0xA0, 0x90],
+    };
+    const IID: Guid = Guid {
+        data1: 0xEA1A_FB91,
+        data2: 0x9E28,
+        data3: 0x4B86,
+        data4: [0x90, 0xE9, 0x9E, 0x9F, 0x8A, 0x5E, 0xEF, 0xAF],
+    };
+    unsafe {
+        let _ = CoInitializeEx(0, 2);
+        let mut obj = 0isize;
+        if CoCreateInstance(&CLSID, 0, 1, &IID, &mut obj) != 0 || obj == 0 {
+            return;
+        }
+        let vtbl = *(obj as *const *const usize);
+        let hr_init: extern "system" fn(isize) -> i32 = std::mem::transmute(*vtbl.add(3));
+        let set_value: extern "system" fn(isize, isize, u64, u64) -> i32 = std::mem::transmute(*vtbl.add(9));
+        let release: extern "system" fn(isize) -> u32 = std::mem::transmute(*vtbl.add(2));
+        let _ = hr_init(obj);
+        let _ = set_value(obj, hwnd, percent as u64, 100);
+        release(obj);
+    }
+}
+
+#[derive(Clone, Debug)]
+pub enum ResultAction {
+    Close,
+    Open(std::path::PathBuf),
+    Retry,
+    Password,
+}
+
+#[cfg(windows)]
+pub fn show_results(rows: &[crate::extract::ResultRow]) -> ResultAction {
+    thread_local! {
+        static ROWS: RefCell<Vec<crate::extract::ResultRow>> = const { RefCell::new(Vec::new()) };
+        static ACTION: RefCell<ResultAction> = const { RefCell::new(ResultAction::Close) };
+    }
+    ROWS.with(|r| *r.borrow_mut() = rows.to_vec());
+    ACTION.with(|a| *a.borrow_mut() = ResultAction::Close);
+
+    #[repr(C)]
+    struct WNDCLASSW {
+        style: u32,
+        lpfn_wnd_proc: Option<unsafe extern "system" fn(isize, u32, usize, isize) -> isize>,
+        cb_cls_extra: i32,
+        cb_wnd_extra: i32,
+        h_instance: isize,
+        h_icon: isize,
+        h_cursor: isize,
+        hbr_background: isize,
+        lpsz_menu_name: *const u16,
+        lpsz_class_name: *const u16,
+    }
+    #[repr(C)]
+    struct MSG {
+        hwnd: isize,
+        message: u32,
+        w_param: usize,
+        l_param: isize,
+        time: u32,
+        pt_x: i32,
+        pt_y: i32,
+    }
+    unsafe extern "system" fn proc(hwnd: isize, msg: u32, w: usize, l: isize) -> isize {
+        match msg {
+            0x0111 => {
+                let id = (w & 0xFFFF) as i32;
+                match id {
+                    301 => {
+                        let sel = SendMessageW(GetDlgItem(hwnd, 300), 0x0188, 0, 0) as usize;
+                        let placed = ROWS.with(|r| r.borrow().get(sel).and_then(|row| row.placed.clone()));
+                        if let Some(path) = placed {
+                            ACTION.with(|a| *a.borrow_mut() = ResultAction::Open(path));
+                            DestroyWindow(hwnd);
+                        }
+                    }
+                    302 => {
+                        ACTION.with(|a| *a.borrow_mut() = ResultAction::Retry);
+                        DestroyWindow(hwnd);
+                    }
+                    303 => {
+                        ACTION.with(|a| *a.borrow_mut() = ResultAction::Password);
+                        DestroyWindow(hwnd);
+                    }
+                    2 | 304 => {
+                        DestroyWindow(hwnd);
+                    }
+                    _ => {}
+                }
+                0
+            }
+            0x0010 => {
+                DestroyWindow(hwnd);
+                0
+            }
+            0x0002 => {
+                PostQuitMessage(0);
+                0
+            }
+            _ => DefWindowProcW(hwnd, msg, w, l),
+        }
+    }
+
+    let class_name = wide("SmartZipRustResult");
+    let title = wide("SmartZip 处理结果");
+    #[link(name = "user32")]
+    extern "system" {
+        fn RegisterClassW(class: *const WNDCLASSW) -> u16;
+        fn GetMessageW(msg: *mut MSG, hwnd: isize, min: u32, max: u32) -> i32;
+        fn TranslateMessage(msg: *const MSG) -> i32;
+        fn DispatchMessageW(msg: *const MSG) -> isize;
+    }
+    unsafe {
+        let instance = GetModuleHandleW(std::ptr::null());
+        let class = WNDCLASSW {
+            style: 0,
+            lpfn_wnd_proc: Some(proc),
+            cb_cls_extra: 0,
+            cb_wnd_extra: 0,
+            h_instance: instance,
+            h_icon: LoadIconW(instance, 1),
+            h_cursor: LoadCursorW(0, 32512),
+            hbr_background: if crate::shell::system_uses_dark() { 1 } else { 16 },
+            lpsz_menu_name: std::ptr::null(),
+            lpsz_class_name: class_name.as_ptr(),
+        };
+        RegisterClassW(&class);
+        let hwnd = CreateWindowExW(
+            0x0001_0000,
+            class_name.as_ptr(),
+            title.as_ptr(),
+            0x00C8_0000,
+            240,
+            160,
+            sc(520),
+            sc(360),
+            0,
+            0,
+            instance,
+            0,
+        );
+        if hwnd != 0 {
+            let list = child(hwnd, "LISTBOX", "", 16, 16, 480, 240, 300, 0x50A1_0001 | 0x0020_0000);
+            for row in rows {
+                let line = wide(&format!("[{}] {}", row.kind, row.text));
+                SendMessageW(list, 0x0180, 0, line.as_ptr() as isize);
+            }
+            if !rows.is_empty() {
+                SendMessageW(list, 0x0186, 0, 0);
+            }
+            child(hwnd, "BUTTON", "打开位置", 16, 270, 90, 28, 301, 0x5001_0000);
+            child(hwnd, "BUTTON", "重试", 116, 270, 70, 28, 302, 0x5001_0000);
+            child(hwnd, "BUTTON", "输入密码", 196, 270, 90, 28, 303, 0x5001_0000);
+            child(hwnd, "BUTTON", "关闭", 406, 270, 90, 28, 304, 0x5001_0001);
+            ShowWindow(hwnd, 5);
+            let mut msg = MSG {
+                hwnd: 0,
+                message: 0,
+                w_param: 0,
+                l_param: 0,
+                time: 0,
+                pt_x: 0,
+                pt_y: 0,
+            };
+            while GetMessageW(&mut msg, 0, 0, 0) > 0 {
+                TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+    ACTION.with(|a| a.borrow().clone())
+}
+
+#[cfg(not(windows))]
+pub fn show_results(_rows: &[crate::extract::ResultRow]) -> ResultAction {
+    ResultAction::Close
 }
 
 #[cfg(not(windows))]

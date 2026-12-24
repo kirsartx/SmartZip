@@ -2,8 +2,8 @@
 1 24 "app.manifest"
 
 1 VERSIONINFO
-FILEVERSION 3,6,12,0
-PRODUCTVERSION 3,6,12,0
+FILEVERSION 3,6,13,0
+PRODUCTVERSION 3,6,13,0
 FILEOS 0x40004
 FILETYPE 0x1
 BEGIN
@@ -13,11 +13,11 @@ BEGIN
     BEGIN
       VALUE "CompanyName", "kirsartx"
       VALUE "FileDescription", "SmartZip - smart extract for 7-Zip"
-      VALUE "FileVersion", "3.6.12.0"
+      VALUE "FileVersion", "3.6.13.0"
       VALUE "InternalName", "SmartZip"
       VALUE "LegalCopyright", "MIT License"
       VALUE "ProductName", "SmartZip"
-      VALUE "ProductVersion", "3.6 Kirs.12 Rust"
+      VALUE "ProductVersion", "3.6 Kirs.13 Rust"
     END
   END
   BLOCK "VarFileInfo"

@@ -1,6 +1,6 @@
 [package]
 name = "smartzip"
-version = "3.6.12"
+version = "3.6.13"
 edition = "2021"
 description = "Fast SmartZip rewrite: 7-Zip orchestrator with a single-pass extract path"
 license = "MIT"

@@ -1,5 +1,46 @@
 # Cross-Model Decisions
 
+## Rust UI/UX batch (2026-12-24)
+
+- Keep the original six tabs and control wording. Improve inside that layout.
+- GUI extract failures, warnings and multi-file runs use a result window.
+  Headless runs still print the same text report.
+- Progress shows percent plus speed, remaining time and batch count.
+- Passwords stay hidden until 显示密码 is checked. Restore defaults keeps
+  zipDir, targetDir and the password library.
+- Dark mode follows `AppsUseLightTheme` and only recolors SmartZip windows.
+
+## Rust function batch (2026-12-24)
+
+- `logLevel` and `cmdLog` write the original `log.txt` and `cmdLog.txt`.
+  Failures also append `SmartZip-diagnostics.log`. Log text strips `\\?\`
+  and replaces `-p` arguments with `-p***`.
+- Context-menu titles, icons and SendTo shortcut names come from the INI
+  `[menu]` names and `icon` path. `%SmartZipDir%` expands to the app folder.
+- Password candidates are checked against the smallest listed file when the
+  listing is readable; otherwise `7z t` is used. A match still does a full
+  extract.
+- Nested photo detection reads only the file header and accepts the 7z
+  signature `37 7A BC AF 27 1C`.
+- Compress uses the same progress/cancel window as extract when the input is
+  at least `hideRunSize` MB.
+- Extract requires free space at least the listed unpacked size, or the
+  archive size when listing has no size.
+
+## Rust nested extract and recycle safety (2026-12-24)
+
+- Nested folder scan matches the original: `nesting` unpacks only a single
+  output file; `nestingMuilt` checks files in the output folder and does not
+  walk subfolders. A nested archive's own output may still be scanned the
+  same way.
+- Nested candidates are probed with `7z l`. A non-archive is skipped. A
+  nested extract failure is a warning; the outer archive still succeeds
+  unless the user cancelled.
+- Nested sources go to the Recycle Bin only after a clean nested extract.
+  Volumes are never recycled. Recycle failure keeps the file and reports a
+  warning. Permanent delete is not a fallback.
+- Delete-rule hits and empty folders also go to the Recycle Bin.
+
 ## Rust rewrite (2026-12-21)
 
 - 7-Zip stays the extraction engine; Rust only orchestrates. A single `7z x`

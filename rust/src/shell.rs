@@ -9,16 +9,70 @@ pub fn no_gui() -> bool {
     std::env::var("SMARTZIP_NO_GUI").ok().as_deref() == Some("1")
 }
 
-pub fn recycle_or_delete(path: &Path, permanent: bool) -> std::io::Result<()> {
-    if permanent {
-        if path.is_dir() {
-            fs::remove_dir_all(path)
-        } else {
-            fs::remove_file(path)
+pub fn system_uses_dark() -> bool {
+    let out = Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "/v",
+            "AppsUseLightTheme",
+        ])
+        .output();
+    match out {
+        Ok(o) => {
+            let text = String::from_utf8_lossy(&o.stdout);
+            text.contains("0x0")
         }
-    } else {
-        recycle(path)
+        Err(_) => false,
     }
+}
+
+pub fn available_bytes(dir: &Path) -> std::io::Result<u64> {
+    #[cfg(windows)]
+    {
+        #[link(name = "kernel32")]
+        extern "system" {
+            fn GetDiskFreeSpaceExW(
+                dir: *const u16,
+                avail: *mut u64,
+                total: *mut u64,
+                free: *mut u64,
+            ) -> i32;
+        }
+        let mut wide: Vec<u16> = dir.as_os_str().encode_wide().collect();
+        wide.push(0);
+        let mut avail = 0u64;
+        let ok = unsafe { GetDiskFreeSpaceExW(wide.as_ptr(), &mut avail, std::ptr::null_mut(), std::ptr::null_mut()) };
+        if ok == 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(avail)
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = dir;
+        Ok(u64::MAX)
+    }
+}
+
+pub fn has_enough_space(free: u64, needed: u64) -> bool {
+    needed == 0 || free >= needed
+}
+
+pub fn resolve_icon_path(app_dir: &Path, icon: &str) -> Option<PathBuf> {
+    let raw = icon.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let expanded = raw.replace("%SmartZipDir%", &app_dir.display().to_string());
+    let path = PathBuf::from(&expanded);
+    let path = if path.is_absolute() {
+        path
+    } else {
+        app_dir.join(path)
+    };
+    path.is_file().then_some(path)
 }
 
 pub fn recycle(path: &Path) -> std::io::Result<()> {
@@ -94,16 +148,37 @@ pub fn register_context_menu_flags(
     if (open || unzip || add || unzip_cp) && !menu.is_file() {
         return Err("Contextmenu.exe 不存在".into());
     }
+    let cfg = crate::ini::load_config(app_dir);
+    let icon = resolve_icon_path(app_dir, &cfg.icon);
     let items = [
-        (r"HKCU\SOFTWARE\Classes\AllFilesystemObjects\shell\OpenZip", "用7-Zip打开", "o", open),
-        (r"HKCU\SOFTWARE\Classes\*\shell\UnZip", "智能解压", "x", unzip),
-        (r"HKCU\SOFTWARE\Classes\AllFilesystemObjects\shell\AddZip", "压缩", "a", add),
-        (r"HKCU\SOFTWARE\Classes\*\shell\unZipCP", "手动指定代码页解压", "xc", unzip_cp),
+        (
+            r"HKCU\SOFTWARE\Classes\AllFilesystemObjects\shell\OpenZip",
+            cfg.open_name.as_str(),
+            "o",
+            open,
+        ),
+        (r"HKCU\SOFTWARE\Classes\*\shell\UnZip", cfg.unzip_name.as_str(), "x", unzip),
+        (
+            r"HKCU\SOFTWARE\Classes\AllFilesystemObjects\shell\AddZip",
+            cfg.add_name.as_str(),
+            "a",
+            add,
+        ),
+        (
+            r"HKCU\SOFTWARE\Classes\*\shell\unZipCP",
+            cfg.unzip_cp_name.as_str(),
+            "xc",
+            unzip_cp,
+        ),
     ];
     for (key, title, action, enable) in items {
         if enable {
             let cmd = format!("\"{}\" {action} \"%1\"", menu.display());
+            let title = if title.trim().is_empty() { "SmartZip" } else { title };
             reg_add(key, None, title)?;
+            if let Some(icon) = &icon {
+                reg_add(key, Some("Icon"), &icon.display().to_string())?;
+            }
             reg_add(&format!("{key}\\command"), None, &cmd)?;
         } else {
             let _ = Command::new("reg").args(["delete", key, "/f"]).status();
@@ -133,18 +208,25 @@ pub fn register_sendto_flags(
 ) -> Result<(), String> {
     let sendto = dirs_sendto()?;
     let exe = app_dir.join("SmartZip.exe");
+    let cfg = crate::ini::load_config(app_dir);
     let items = [
-        ("用7-Zip打开.lnk", "o", open),
-        ("智能解压.lnk", "x", unzip),
-        ("压缩.lnk", "a", add),
-        ("手动指定代码页解压.lnk", "xc", unzip_cp),
+        (cfg.open_name.as_str(), "用7-Zip打开", "o", open),
+        (cfg.unzip_name.as_str(), "智能解压", "x", unzip),
+        (cfg.add_name.as_str(), "压缩", "a", add),
+        (cfg.unzip_cp_name.as_str(), "手动指定代码页解压", "xc", unzip_cp),
     ];
-    for (name, action, enable) in items {
-        let lnk = sendto.join(name);
+    for (name, fallback, action, enable) in items {
+        let title = if name.trim().is_empty() { fallback } else { name };
+        let lnk = sendto.join(format!("{title}.lnk"));
+        let legacy = sendto.join(format!("{fallback}.lnk"));
         if enable {
             create_shortcut(&lnk, &exe, action)?;
+            if legacy != lnk {
+                let _ = fs::remove_file(legacy);
+            }
         } else {
             let _ = fs::remove_file(lnk);
+            let _ = fs::remove_file(legacy);
         }
     }
     Ok(())
@@ -304,5 +386,23 @@ mod reveal_tests {
         assert!(args[0].starts_with("/select,"), "{args:?}");
         let dir = file.parent().unwrap();
         assert_eq!(reveal_args(dir), vec![dir.display().to_string()]);
+    }
+
+    #[test]
+    fn disk_space_query_returns_bytes_for_temp() {
+        let free = available_bytes(&std::env::temp_dir()).expect("free space");
+        assert!(free > 0);
+        assert!(has_enough_space(free, 1));
+        assert!(!has_enough_space(10, 11));
+    }
+
+    #[test]
+    fn icon_path_expands_smartzipdir() {
+        let app = PathBuf::from(r"C:\Tool\SmartZip");
+        assert_eq!(
+            resolve_icon_path(&app, r"%SmartZipDir%\SmartZip.exe"),
+            Some(app.join("SmartZip.exe"))
+        );
+        assert_eq!(resolve_icon_path(&app, ""), None);
     }
 }

@@ -106,6 +106,16 @@ impl Default for Config {
     }
 }
 
+pub fn restore_defaults(current: &Config) -> Config {
+    let mut cfg = Config::default();
+    cfg.zip_dir = current.zip_dir.clone();
+    cfg.target_dir = current.target_dir.clone();
+    cfg.passwords = current.passwords.clone();
+    cfg.password_sort = current.password_sort.clone();
+    cfg.last_pass = current.last_pass.clone();
+    cfg
+}
+
 pub fn load_config(app_dir: &Path) -> Config {
     let mut cfg = Config::default();
     let path = app_dir.join("SmartZip.ini");
@@ -571,6 +581,23 @@ mod merge_tests {
         let again = load_config(&app);
         assert!(again.nesting);
         assert_eq!(again.passwords, vec!["新密码".to_string()]);
+    }
+
+    #[test]
+    fn restore_defaults_keeps_passwords_and_zip_dir() {
+        let mut cfg = Config::default();
+        cfg.zip_dir = r"C:\Tool\7-Zip-Zstandard".into();
+        cfg.passwords = vec!["keep-me".into()];
+        cfg.password_sort = vec![2];
+        cfg.nesting_multi = true;
+        cfg.del_source = true;
+        let restored = restore_defaults(&cfg);
+        assert_eq!(restored.zip_dir, cfg.zip_dir);
+        assert_eq!(restored.passwords, cfg.passwords);
+        assert_eq!(restored.password_sort, cfg.password_sort);
+        assert!(!restored.nesting_multi);
+        assert!(!restored.del_source);
+        assert!(restored.nesting);
     }
 
     #[test]

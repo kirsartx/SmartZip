@@ -47,6 +47,18 @@ fn run_smartzip(app: &Path, args: &[&str]) -> std::process::Output {
         .expect("SmartZip")
 }
 
+fn recycle_bin_has(name: &str) -> bool {
+    let script = format!(
+        "$n='{}'; $items=(New-Object -ComObject Shell.Application).NameSpace(10).Items(); foreach ($i in $items) {{ if ($i.Name -eq $n) {{ 'yes'; break }} }}",
+        name.replace('\'', "''")
+    );
+    let out = Command::new("powershell")
+        .args(["-NoProfile", "-Command", &script])
+        .output()
+        .expect("recycle query");
+    String::from_utf8_lossy(&out.stdout).contains("yes")
+}
+
 #[test]
 fn compress_single_file_creates_zip() {
     let root = unique_dir("a-file");
@@ -471,4 +483,340 @@ fn progress_reaches_completion_for_streamed_extraction() {
     assert_eq!(progress.percent.load(std::sync::atomic::Ordering::Relaxed), 100);
     assert!(progress.label.lock().unwrap().contains("p.7z"));
     assert_eq!(fs::read(work.join("p.txt")).unwrap().len(), 200_000);
+}
+
+#[test]
+fn nesting_multi_only_scans_the_first_folder_level() {
+    let root = unique_dir("nest-depth");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "");
+
+    let payload = work.join("secret.txt");
+    fs::write(&payload, b"keep-assets").unwrap();
+    let assets = work.join("assets.zip");
+    run_7z(&["a", "-tzip", assets.to_str().unwrap(), payload.to_str().unwrap()]);
+    fs::remove_file(&payload).unwrap();
+
+    let stage = root.join("stage");
+    let tree = stage.join("game");
+    fs::create_dir_all(tree.join("sub").join("deep")).unwrap();
+    fs::write(tree.join("readme.txt"), b"outer").unwrap();
+    fs::rename(&assets, tree.join("sub").join("deep").join("assets.zip")).unwrap();
+
+    let outer = work.join("game.zip");
+    run_7z(&["a", "-tzip", outer.to_str().unwrap(), tree.to_str().unwrap()]);
+
+    let out = run_smartzip(&app, &["x", outer.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let nested = work.join("game").join("sub").join("deep").join("assets.zip");
+    assert!(nested.is_file(), "deep nested archive must stay packed");
+    assert!(!work.join("game").join("sub").join("deep").join("secret.txt").exists());
+}
+
+#[test]
+fn nesting_without_multi_does_not_scan_output_folder() {
+    let root = unique_dir("nest-flat");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "nestingMuilt=0\n");
+
+    let payload = work.join("inside.txt");
+    fs::write(&payload, b"nested").unwrap();
+    let inner = work.join("inner.zip");
+    run_7z(&["a", "-tzip", inner.to_str().unwrap(), payload.to_str().unwrap()]);
+    fs::remove_file(&payload).unwrap();
+
+    let stage = root.join("stage");
+    let tree = stage.join("pack");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("readme.txt"), b"r").unwrap();
+    fs::rename(&inner, tree.join("inner.zip")).unwrap();
+    let outer = work.join("pack.zip");
+    run_7z(&["a", "-tzip", outer.to_str().unwrap(), tree.to_str().unwrap()]);
+
+    let out = run_smartzip(&app, &["x", outer.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(work.join("pack").join("inner.zip").is_file());
+    assert!(!work.join("pack").join("inside.txt").exists());
+}
+
+#[test]
+fn first_level_nested_zip_is_extracted_and_source_is_not_kept() {
+    let root = unique_dir("nest-first");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "");
+
+    let payload = work.join("inside.txt");
+    fs::write(&payload, b"nested-ok").unwrap();
+    let inner_name = format!("inner-{}.zip", root.file_name().unwrap().to_string_lossy());
+    let inner = work.join(&inner_name);
+    run_7z(&["a", "-tzip", inner.to_str().unwrap(), payload.to_str().unwrap()]);
+    fs::remove_file(&payload).unwrap();
+
+    let stage = root.join("stage");
+    let tree = stage.join("pack");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("readme.txt"), b"r").unwrap();
+    fs::rename(&inner, tree.join(&inner_name)).unwrap();
+    let outer = work.join("pack.zip");
+    run_7z(&["a", "-tzip", outer.to_str().unwrap(), tree.to_str().unwrap()]);
+
+    let out = run_smartzip(&app, &["x", outer.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read(work.join("pack").join("inside.txt")).unwrap(), b"nested-ok");
+    assert!(!work.join("pack").join(&inner_name).exists());
+    assert!(recycle_bin_has(&inner_name), "nested source must go to the recycle bin");
+}
+
+#[test]
+fn broken_nested_zip_does_not_fail_the_outer_archive() {
+    let root = unique_dir("nest-bad");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "");
+
+    let stage = root.join("stage");
+    let tree = stage.join("pack");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("ok.txt"), b"good").unwrap();
+    fs::write(tree.join("broken.zip"), b"this is not an archive").unwrap();
+    let outer = work.join("pack.zip");
+    run_7z(&["a", "-tzip", outer.to_str().unwrap(), tree.to_str().unwrap()]);
+
+    let out = run_smartzip(&app, &["x", outer.to_str().unwrap()]);
+    assert!(
+        out.status.success(),
+        "stdout={} stderr={}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert_eq!(fs::read(work.join("pack").join("ok.txt")).unwrap(), b"good");
+    assert!(work.join("pack").join("broken.zip").is_file());
+}
+
+#[test]
+fn nested_split_volumes_are_kept() {
+    let root = unique_dir("nest-vol");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "");
+
+    let payload = work.join("big.bin");
+    fs::write(&payload, vec![3u8; 40_000]).unwrap();
+    run_7z(&[
+        "a",
+        "-t7z",
+        "-mx=0",
+        "-v10k",
+        work.join("pack.7z").to_str().unwrap(),
+        payload.to_str().unwrap(),
+    ]);
+    fs::remove_file(&payload).unwrap();
+    assert!(work.join("pack.7z.002").is_file());
+
+    let stage = root.join("stage");
+    let tree = stage.join("bundle");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("readme.txt"), b"r").unwrap();
+    for entry in fs::read_dir(&work).unwrap().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("pack.7z.") {
+            fs::rename(entry.path(), tree.join(&name)).unwrap();
+        }
+    }
+    let outer = work.join("bundle.zip");
+    run_7z(&["a", "-tzip", outer.to_str().unwrap(), tree.to_str().unwrap()]);
+
+    let out = run_smartzip(&app, &["x", outer.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(work.join("bundle").join("big.bin").is_file());
+    assert!(work.join("bundle").join("pack.7z.001").is_file(), "nested volumes must be kept");
+    assert!(work.join("bundle").join("pack.7z.002").is_file(), "nested volumes must be kept");
+    assert!(
+        fs::read_dir(work.join("bundle"))
+            .unwrap()
+            .flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("pack.7z.")),
+        "nested volume set must remain"
+    );
+}
+
+#[test]
+fn delete_rule_moves_matched_file_to_recycle_bin() {
+    let root = unique_dir("recycle-rule");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "");
+    let marker = format!("DELETEME-{}.txt", root.file_name().unwrap().to_string_lossy());
+    let src = work.join("src");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join(&marker), b"x").unwrap();
+    fs::write(src.join("keep.txt"), b"k").unwrap();
+    let zip = work.join("rules.zip");
+    run_7z(&["a", "-tzip", zip.to_str().unwrap(), src.join("*").to_str().unwrap()]);
+
+    let out = run_smartzip(&app, &["x", zip.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!work.join("rules").join(&marker).exists());
+    assert!(work.join("rules").join("keep.txt").is_file());
+    assert!(recycle_bin_has(&marker), "delete rule must recycle, not permanently delete");
+}
+
+#[test]
+fn del_source_moves_clean_archive_to_recycle_bin() {
+    let root = unique_dir("recycle-src");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "delSource=1\n");
+    let zip_name = format!("gone-{}.zip", root.file_name().unwrap().to_string_lossy());
+    let src = work.join("gone.txt");
+    fs::write(&src, b"bye").unwrap();
+    let zip = work.join(&zip_name);
+    run_7z(&["a", "-tzip", zip.to_str().unwrap(), src.to_str().unwrap()]);
+    fs::remove_file(&src).unwrap();
+
+    let out = run_smartzip(&app, &["x", zip.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(work.join("gone.txt").is_file());
+    assert!(!zip.exists());
+    assert!(recycle_bin_has(&zip_name), "delSource must recycle the source archive");
+}
+
+#[test]
+fn nested_7z_disguised_as_jpg_is_extracted() {
+    let root = unique_dir("photo7z");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "");
+
+    let payload = work.join("hidden.txt");
+    fs::write(&payload, b"from-7z").unwrap();
+    let seven = work.join("hidden.7z");
+    run_7z(&["a", "-t7z", seven.to_str().unwrap(), payload.to_str().unwrap()]);
+    fs::remove_file(&payload).unwrap();
+
+    let stage = root.join("stage");
+    let tree = stage.join("pack");
+    fs::create_dir_all(&tree).unwrap();
+    fs::write(tree.join("readme.txt"), b"r").unwrap();
+    fs::rename(&seven, tree.join("cover.jpg")).unwrap();
+    let outer = work.join("pack.zip");
+    run_7z(&["a", "-tzip", outer.to_str().unwrap(), tree.to_str().unwrap()]);
+
+    let out = run_smartzip(&app, &["x", outer.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(fs::read(work.join("pack").join("hidden.txt")).unwrap(), b"from-7z");
+}
+
+#[test]
+fn log_settings_write_redacted_logs() {
+    let root = unique_dir("logs");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "logLevel=5\ncmdLog=1\n");
+    let src = work.join("note.txt");
+    fs::write(&src, b"logged").unwrap();
+    let zip = work.join("note.zip");
+    run_7z(&["a", "-tzip", "-psecret", zip.to_str().unwrap(), src.to_str().unwrap()]);
+    fs::remove_file(&src).unwrap();
+    let mut ini = fs::read_to_string(app.join("SmartZip.ini")).unwrap();
+    ini = ini.replace("[password]\n1=\n", "[password]\n1=secret\n");
+    fs::write(app.join("SmartZip.ini"), ini).unwrap();
+
+    let out = run_smartzip(&app, &["x", zip.to_str().unwrap()]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let log = fs::read_to_string(app.join("log.txt")).unwrap_or_default();
+    let cmd = fs::read_to_string(app.join("cmdLog.txt")).unwrap_or_default();
+    assert!(log.contains("note.zip"), "log.txt missing extract record: {log}");
+    assert!(cmd.contains("7z") || cmd.contains("note.zip"), "cmdLog.txt missing command: {cmd}");
+    assert!(!log.contains("secret"), "log.txt must not contain the password");
+    assert!(!cmd.contains("secret"), "cmdLog.txt must not contain the password");
+}
+
+#[test]
+fn failed_extract_writes_diagnostics_log() {
+    let root = unique_dir("diag");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "logLevel=5\n");
+    let zip = work.join("bad.zip");
+    fs::write(&zip, b"not-an-archive").unwrap();
+
+    let out = run_smartzip(&app, &["x", zip.to_str().unwrap()]);
+    assert!(!out.status.success());
+    let diag = fs::read_to_string(app.join("SmartZip-diagnostics.log")).unwrap_or_default();
+    assert!(diag.contains("bad.zip"), "diagnostics log missing failure: {diag}");
+    assert!(!diag.contains(r"\\?\"), "{diag}");
+}
+
+#[test]
+fn compress_progress_can_be_cancelled() {
+    let root = unique_dir("acancel");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "");
+    let src = work.join("bigdir");
+    fs::create_dir_all(&src).unwrap();
+    fs::write(src.join("big.bin"), vec![7u8; 8 * 1024 * 1024]).unwrap();
+
+    let progress = smartzip::extract::Progress::default();
+    progress.cancel.store(true, std::sync::atomic::Ordering::Relaxed);
+    let report = smartzip::extract::compress_paths_with_progress(
+        &[src],
+        &app,
+        Some(progress),
+    );
+    assert!(!report.ok, "{:?}", report.messages);
+    assert!(
+        report.messages.iter().any(|m| m.contains("已取消")),
+        "{:?}",
+        report.messages
+    );
+    assert!(!work.join("bigdir.zip").exists());
+}
+
+#[test]
+fn compress_progress_reaches_completion() {
+    let root = unique_dir("apct");
+    let app = root.join("app");
+    let work = root.join("work");
+    fs::create_dir_all(&app).unwrap();
+    fs::create_dir_all(&work).unwrap();
+    write_ini(&app, "");
+    let src = work.join("note.txt");
+    fs::write(&src, vec![b'n'; 200_000]).unwrap();
+
+    let progress = smartzip::extract::Progress::default();
+    let report = smartzip::extract::compress_paths_with_progress(
+        &[src],
+        &app,
+        Some(progress.clone()),
+    );
+    assert!(report.ok, "{:?}", report.messages);
+    assert_eq!(progress.percent.load(std::sync::atomic::Ordering::Relaxed), 100);
+    assert!(work.join("note.zip").is_file());
 }

@@ -39,6 +39,41 @@ pub fn candidates(cfg: &Config, clipboard: Option<&str>, folder_name: Option<&st
     out
 }
 
+pub fn mask_password(password: &str) -> String {
+    "•".repeat(password.chars().count().max(1))
+}
+
+pub fn filter_passwords(list: &[String], query: &str) -> Vec<usize> {
+    let q = query.trim().to_lowercase();
+    list.iter()
+        .enumerate()
+        .filter(|(_, item)| q.is_empty() || item.to_lowercase().contains(&q))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+pub fn move_password(list: &mut [String], index: usize, delta: isize) {
+    if list.is_empty() {
+        return;
+    }
+    let dest = index as isize + delta;
+    if dest < 0 || dest >= list.len() as isize {
+        return;
+    }
+    list.swap(index, dest as usize);
+}
+
+pub fn remove_passwords(list: &mut Vec<String>, indices: &[usize]) {
+    let mut order = indices.to_vec();
+    order.sort_unstable();
+    order.dedup();
+    for idx in order.into_iter().rev() {
+        if idx < list.len() {
+            list.remove(idx);
+        }
+    }
+}
+
 pub fn record_success(cfg: &mut Config, password: &str, remember: bool) {
     if password.is_empty() {
         return;
@@ -72,6 +107,18 @@ mod tests {
         cfg.passwords = passwords.iter().map(|s| s.to_string()).collect();
         cfg.password_sort = counts.to_vec();
         cfg
+    }
+
+    #[test]
+    fn password_list_helpers_mask_filter_move_and_delete() {
+        assert_eq!(mask_password("secret"), "••••••");
+        let list = vec!["alpha".into(), "beta".into(), "gamma".into()];
+        assert_eq!(filter_passwords(&list, "et"), vec![1]);
+        let mut moved = list.clone();
+        move_password(&mut moved, 2, -1);
+        assert_eq!(moved, vec!["alpha", "gamma", "beta"]);
+        remove_passwords(&mut moved, &[0, 2]);
+        assert_eq!(moved, vec!["gamma"]);
     }
 
     #[test]

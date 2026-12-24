@@ -1,5 +1,5 @@
 use crate::ini::Config;
-use crate::shell::recycle_or_delete;
+use crate::shell::recycle;
 use regex::Regex;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -36,7 +36,7 @@ fn apply_one(path: &Path, cfg: &Config) {
     if path.is_dir() {
         let empty = fs::read_dir(path).map(|mut it| it.next().is_none()).unwrap_or(false);
         if empty {
-            let _ = recycle_or_delete(path, true);
+            let _ = recycle(path);
             return;
         }
     }
@@ -55,7 +55,7 @@ fn apply_one(path: &Path, cfg: &Config) {
             .iter()
             .any(|pat| Regex::new(pat).map(|re| re.is_match(&name)).unwrap_or(false))
     {
-        let _ = recycle_or_delete(path, true);
+        let _ = recycle(path);
         return;
     }
     if path.is_dir() {

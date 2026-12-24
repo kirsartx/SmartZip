@@ -34,6 +34,16 @@ pub fn prepare_sfxv(path: &Path) -> Result<Option<SfxvPrepared>, String> {
     }
     let offset = find_7z_offset(&group.first_path).ok_or_else(|| "SFXV 不是可识别的 7z 自解压".to_string())?;
     let members = sfxv_members(&group)?;
+    let required: u64 = members
+        .iter()
+        .filter_map(|p| fs::metadata(p).ok())
+        .map(|m| m.len())
+        .sum();
+    if let Ok(free) = crate::shell::available_bytes(path.parent().unwrap_or_else(|| Path::new("."))) {
+        if !crate::shell::has_enough_space(free, required) {
+            return Err("磁盘空间不足，无法合并分卷自解压".into());
+        }
+    }
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap_or_default()

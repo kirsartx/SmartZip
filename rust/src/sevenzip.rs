@@ -182,14 +182,184 @@ impl SevenZip {
         ])
     }
 
+    pub fn smallest_listed_file(listing: &str) -> Option<String> {
+        parse_slt_files(listing)
+            .into_iter()
+            .min_by_key(|(_, size)| *size)
+            .map(|(name, _)| name)
+    }
+
+    pub fn listed_unpacked_size(listing: &str) -> Option<u64> {
+        let files = parse_slt_files(listing);
+        if files.is_empty() {
+            None
+        } else {
+            Some(files.iter().map(|(_, size)| *size).sum())
+        }
+    }
+
+    pub fn list_slt(&self, archive: &Path) -> CmdOutput {
+        self.run(&[
+            "l".into(),
+            "-slt".into(),
+            "-sccUTF-8".into(),
+            "-bso1".into(),
+            "-bse1".into(),
+            "-bsp0".into(),
+            "-p".into(),
+            archive.display().to_string(),
+        ])
+    }
+
+    pub fn test_archive(&self, archive: &Path, password: &str) -> CmdOutput {
+        self.run(&[
+            "t".into(),
+            "-sccUTF-8".into(),
+            "-bso1".into(),
+            "-bse1".into(),
+            "-bsp0".into(),
+            if password.is_empty() {
+                "-p".into()
+            } else {
+                format!("-p{password}")
+            },
+            archive.display().to_string(),
+        ])
+    }
+
+    pub fn extract_named(&self, archive: &Path, dest: &Path, password: &str, name: &str) -> CmdOutput {
+        self.run(&[
+            "e".into(),
+            "-y".into(),
+            format!("-o{}", dest.display()),
+            "-sccUTF-8".into(),
+            "-bso1".into(),
+            "-bse1".into(),
+            "-bsp0".into(),
+            if password.is_empty() {
+                "-p".into()
+            } else {
+                format!("-p{password}")
+            },
+            archive.display().to_string(),
+            name.to_string(),
+        ])
+    }
+
     pub fn add(&self, archive: &Path, inputs: &[PathBuf], extra: &[String]) -> CmdOutput {
-        let mut args = vec!["a".into(), "-y".into(), archive.display().to_string()];
+        self.add_streaming(archive, inputs, extra, None, None)
+    }
+
+    pub fn add_streaming(
+        &self,
+        archive: &Path,
+        inputs: &[PathBuf],
+        extra: &[String],
+        cancel: Option<&AtomicBool>,
+        percent: Option<&AtomicU32>,
+    ) -> CmdOutput {
+        let mut args = vec!["a".into(), "-y".into(), "-bsp1".into(), archive.display().to_string()];
         args.extend(extra.iter().cloned());
         for input in inputs {
             args.push(input.display().to_string());
         }
-        self.run(&args)
+        match (cancel, percent) {
+            (Some(cancel), Some(percent)) => self.run_streaming(&args, cancel, percent),
+            _ => self.run(&args),
+        }
     }
+
+    fn run_streaming(&self, args: &[String], cancel: &AtomicBool, percent: &AtomicU32) -> CmdOutput {
+        if cancel.load(Ordering::Relaxed) {
+            return CmdOutput { code: 255, text: String::new(), cancelled: true };
+        }
+        let mut cmd = Command::new(&self.exe);
+        cmd.args(args)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        #[cfg(windows)]
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        let mut child = match cmd.spawn() {
+            Ok(c) => c,
+            Err(err) => return CmdOutput { code: -1, text: err.to_string(), cancelled: false },
+        };
+        let (tx, rx) = mpsc::channel::<Vec<u8>>();
+        let mut stdout = child.stdout.take().unwrap();
+        let mut stderr = child.stderr.take().unwrap();
+        let tx_err = tx.clone();
+        let out_reader = thread::spawn(move || {
+            let mut buf = [0u8; 8192];
+            while let Ok(n) = stdout.read(&mut buf) {
+                if n == 0 || tx.send(buf[..n].to_vec()).is_err() {
+                    break;
+                }
+            }
+        });
+        let err_reader = thread::spawn(move || {
+            let mut all = Vec::new();
+            let _ = stderr.read_to_end(&mut all);
+            let _ = tx_err.send(all);
+        });
+        let mut collected: Vec<u8> = Vec::new();
+        let mut cancelled = false;
+        loop {
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(chunk) => {
+                    let start = collected.len().saturating_sub(64);
+                    collected.extend_from_slice(&chunk);
+                    if let Some(p) = parse_percent(&String::from_utf8_lossy(&collected[start..])) {
+                        percent.store(p, Ordering::Relaxed);
+                    }
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            if !cancelled && cancel.load(Ordering::Relaxed) {
+                cancelled = true;
+                let _ = child.kill();
+            }
+        }
+        let _ = out_reader.join();
+        let _ = err_reader.join();
+        let code = child.wait().ok().and_then(|s| s.code()).unwrap_or(-1);
+        let text = String::from_utf8_lossy(&collected).replace('\u{8}', "");
+        CmdOutput {
+            code: if cancelled { 255 } else { code },
+            text,
+            cancelled,
+        }
+    }
+}
+
+fn parse_slt_files(listing: &str) -> Vec<(String, u64)> {
+    let body = listing.split("----------").nth(1).unwrap_or(listing);
+    let mut files = Vec::new();
+    let mut path = None;
+    let mut size = None;
+    let mut is_dir = false;
+    let flush = |path: &mut Option<String>, size: &mut Option<u64>, is_dir: &mut bool, files: &mut Vec<(String, u64)>| {
+        if let (Some(name), Some(bytes)) = (path.take(), size.take()) {
+            if !*is_dir && !name.is_empty() {
+                files.push((name, bytes));
+            }
+        }
+        *is_dir = false;
+    };
+    for line in body.lines() {
+        if let Some(value) = line.strip_prefix("Path = ") {
+            flush(&mut path, &mut size, &mut is_dir, &mut files);
+            path = Some(value.to_string());
+        } else if let Some(value) = line.strip_prefix("Size = ") {
+            size = value.parse().ok();
+        } else if let Some(value) = line.strip_prefix("Attributes = ") {
+            is_dir = value.contains('D');
+        } else if line.trim().is_empty() {
+            flush(&mut path, &mut size, &mut is_dir, &mut files);
+        }
+    }
+    flush(&mut path, &mut size, &mut is_dir, &mut files);
+    files
 }
 
 fn extract_args(
@@ -235,5 +405,26 @@ mod progress_tests {
         assert_eq!(parse_percent(chunk), Some(45));
         assert_eq!(parse_percent("100%"), Some(100));
         assert_eq!(parse_percent("Extracting archive: a.7z"), None);
+    }
+
+    #[test]
+    fn picks_smallest_file_from_slt_listing() {
+        let listing = "\
+Path = pack.zip\n\
+----------\n\
+Path = big.bin\n\
+Size = 9000\n\
+Attributes = A\n\
+\n\
+Path = tiny.txt\n\
+Size = 3\n\
+Attributes = A\n\
+\n\
+Path = folder\n\
+Size = 0\n\
+Attributes = D\n\
+";
+        assert_eq!(SevenZip::smallest_listed_file(listing).as_deref(), Some("tiny.txt"));
+        assert_eq!(SevenZip::listed_unpacked_size(listing), Some(9003));
     }
 }
